@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Diagnostika úložiště – ElektroLab</title>
+<style>
+:root{--bg:#fff;--fg:#14171a;--mut:#5b6670;--line:#d5dbe0;--ok:#0a7a3d;--bad:#b3261e;--warn:#8a5a00;--acc:#0b57d0;--card:#f4f6f8}
+@media(prefers-color-scheme:dark){:root{--bg:#101316;--fg:#eceff1;--mut:#9aa6b0;--line:#2c343b;--ok:#4cc38a;--bad:#ff8a80;--warn:#f0b64a;--acc:#8ab4f8;--card:#1a1f24}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 -apple-system,system-ui,sans-serif;padding:16px 16px 40px;max-width:640px;margin-inline:auto}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:22px 0 8px}p{margin:6px 0}.mut{color:var(--mut);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:10px 0}
+button{font:inherit;font-weight:600;min-height:48px;padding:0 16px;border-radius:12px;border:1px solid var(--acc);background:var(--acc);color:#fff;width:100%;margin:6px 0}
+@media(prefers-color-scheme:dark){button{color:#10151a}}
+button.sec{background:transparent;color:var(--acc)}button.dng{background:transparent;color:var(--bad);border-color:var(--bad)}
+input,textarea{font:inherit;width:100%;border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--bg);color:var(--fg)}
+textarea{min-height:150px;font:12px/1.35 ui-monospace,Menlo,monospace}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{border-bottom:1px solid var(--line);padding:7px 4px;text-align:left;vertical-align:top}
+.ok{color:var(--ok);font-weight:700}.bad{color:var(--bad);font-weight:700}.na{color:var(--warn);font-weight:700}
+.tok{font:700 26px ui-monospace,Menlo,monospace;letter-spacing:1px;text-align:center;padding:10px;border:2px dashed var(--acc);border-radius:12px;margin:8px 0}
+code{font:13px ui-monospace,Menlo,monospace;word-break:break-all}
+</style>
+</head>
+<body>
+<h1>Diagnostika úložiště</h1>
+<p class="mut">Verze diagnostiky 1.0 · jen fiktivní testovací tokeny, žádná data z ElektroLab · nic neodesílá po síti</p>
+
+<div class="card" id="state"><p>Načítám…</p></div>
+
+<h2>Krok 1 – zápis</h2>
+<p class="mut">Zapíše nový fiktivní token do všech úložišť a hned ho zkusí přečíst zpět. Token si opište nebo vyfoťte obrazovku.</p>
+<button id="bWrite">1. Zapsat testovací token</button>
+
+<h2>Krok 2 – ukončení</h2>
+<p class="mut">Tuto stránku nezavírej jen „křížkem“. Proveď přesně to, co říká návod (např. úplné ukončení aplikace Claude přetažením nahoru v přepínači aplikací) a otevři stránku znovu.</p>
+
+<h2>Krok 3 – kontrola po otevření</h2>
+<p class="mut">Po znovuotevření se výsledek načte sám. Zapiš do poznámky, co jsi udělal, a zkopíruj zprávu.</p>
+<input id="note" placeholder="Poznámka, např. po úplném ukončení Claude, pokus 1" maxlength="120">
+<button id="bReport" class="sec">Sestavit zprávu</button>
+<textarea id="rep" readonly placeholder="Zde se objeví zpráva ke zkopírování"></textarea>
+<button id="bCopy" class="sec">Zkopírovat zprávu</button>
+
+<h2>Ostatní</h2>
+<button id="bRe" class="sec">Znovu načíst stav (bez zápisu)</button>
+<button id="bClr" class="dng">Smazat testovací data</button>
+<p class="mut">Pozor: „persisted()“ a odhad kvóty jsou jen informace prohlížeče. Nejsou důkazem, že data přežijí ukončení aplikace. Rozhoduje jen to, zda je token po ukončení opravdu nalezen.</p>
+
+<script>
+(function(){
+'use strict';
+var KEY='eldiag.v1', T=4000;
+var LAUNCH={ n:0, at:new Date().toISOString(), inst:rnd(8) };
+function rnd(n){var s='',a='abcdefghjkmnpqrstuvwxyz23456789';for(var i=0;i<n;i++)s+=a[Math.floor(Math.random()*a.length)];return s}
+function mkToken(){var w=['KOLO','LAMPA','DRAT','RELE','CIVKA','SVORKA','MOST','PRUD'];return 'TEST-'+w[Math.floor(Math.random()*w.length)]+'-'+(1000+Math.floor(Math.random()*9000))}
+function withTimeout(p,ms){return new Promise(function(res,rej){var t=setTimeout(function(){rej(new Error('časový limit'))},ms);p.then(function(v){clearTimeout(t);res(v)},function(e){clearTimeout(t);rej(e)})})}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function safe(f){try{return f()}catch(e){return 'nedostupné ('+(e&&e.name||'chyba')+')'}}
+
+// ---- adaptéry: read() -> objekt|null, write(obj), clear()
+function jparse(s){if(s==null||s==='')return null;try{return JSON.parse(s)}catch(e){return {_corrupt:true}}}
+var AD=[
+ {id:'ls',name:'localStorage',
+  read:function(){return Promise.resolve(jparse(localStorage.getItem(KEY)))},
+  write:function(o){localStorage.setItem(KEY,JSON.stringify(o));return Promise.resolve()},
+  clear:function(){localStorage.removeItem(KEY);return Promise.resolve()}},
+ {id:'ss',name:'sessionStorage',
+  read:function(){return Promise.resolve(jparse(sessionStorage.getItem(KEY)))},
+  write:function(o){sessionStorage.setItem(KEY,JSON.stringify(o));return Promise.resolve()},
+  clear:function(){sessionStorage.removeItem(KEY);return Promise.resolve()}},
+ {id:'idb',name:'IndexedDB',
+  open:function(){return new Promise(function(res,rej){var r=indexedDB.open('eldiag',1);r.onupgradeneeded=function(){r.result.createObjectStore('kv')};r.onsuccess=function(){res(r.result)};r.onerror=function(){rej(r.error)};r.onblocked=function(){rej(new Error('blokováno'))}})},
+  read:function(){return this.open().then(function(db){return new Promise(function(res,rej){var q=db.transaction('kv').objectStore('kv').get(KEY);q.onsuccess=function(){db.close();res(q.result||null)};q.onerror=function(){db.close();rej(q.error)}})})},
+  write:function(o){return this.open().then(function(db){return new Promise(function(res,rej){var tx=db.transaction('kv','readwrite');tx.objectStore('kv').put(o,KEY);tx.oncomplete=function(){db.close();res()};tx.onerror=tx.onabort=function(){db.close();rej(tx.error||new Error('zrušeno'))}})})},
+  clear:function(){return this.open().then(function(db){return new Promise(function(res,rej){var tx=db.transaction('kv','readwrite');tx.objectStore('kv').delete(KEY);tx.oncomplete=function(){db.close();res()};tx.onerror=tx.onabort=function(){db.close();rej(tx.error)}})})}},
+ {id:'ck',name:'cookie',
+  read:function(){var m=document.cookie.match(/(?:^|;\s*)eldiag=([^;]*)/);return Promise.resolve(m?jparse(decodeURIComponent(m[1])):null)},
+  write:function(o){var c={token:o.token,at:o.at,origin:o.origin,launches:o.launches.slice(-6)};document.cookie='eldiag='+encodeURIComponent(JSON.stringify(c))+'; max-age=31536000; path=/; SameSite=Lax';return Promise.resolve()},
+  clear:function(){document.cookie='eldiag=; max-age=0; path=/';return Promise.resolve()}},
+ {id:'wn',name:'window.name',
+  read:function(){var n=window.name||'';return Promise.resolve(n.indexOf('eldiag:')===0?jparse(n.slice(7)):null)},
+  write:function(o){window.name='eldiag:'+JSON.stringify(o);return Promise.resolve()},
+  clear:function(){window.name='';return Promise.resolve()}},
+ {id:'cache',name:'Cache Storage',
+  read:function(){return caches.open('eldiag').then(function(c){return c.match('/__eldiag')}).then(function(r){return r?r.text().then(jparse):null})},
+  write:function(o){return caches.open('eldiag').then(function(c){return c.put('/__eldiag',new Response(JSON.stringify(o)))})},
+  clear:function(){return caches.delete('eldiag').then(function(){})}}
+];
+
+var STATE={rows:[],env:{}};
+
+function run(a,op,arg){
+  try{ if(a.id==='cache'&&!window.caches)return Promise.reject(new Error('nedostupné'));
+    return withTimeout(Promise.resolve(a[op](arg)),T);}catch(e){return Promise.reject(e)}
+}
+function errTxt(e){return (e&&(e.name&&e.name!=='Error'?e.name+': ':'')+(e.message||''))||'chyba'}
+
+function origin(){return safe(function(){return location.origin})}
+
+function load(doLog){
+  return Promise.all(AD.map(function(a){
+    return run(a,'read').then(function(rec){
+      return {id:a.id,name:a.name,rec:rec,err:null};
+    },function(e){return {id:a.id,name:a.name,rec:null,err:errTxt(e)}});
+  })).then(function(rows){
+    // zaznamenat toto spuštění do existujících záznamů
+    var ops=[];
+    rows.forEach(function(r){
+      if(doLog&&r.rec&&!r.rec._corrupt&&r.rec.launches){
+        r.prevCount=r.rec.launches.length;
+        var upd=JSON.parse(JSON.stringify(r.rec));
+        upd.launches.push({n:upd.launches.length+1,at:LAUNCH.at,inst:LAUNCH.inst,origin:origin()});
+        if(upd.launches.length>40)upd.launches=upd.launches.slice(-40);
+        var a=AD.filter(function(x){return x.id===r.id})[0];
+        ops.push(run(a,'write',upd).then(function(){r.rec=upd},function(e){r.logErr=errTxt(e)}));
+      }else if(r.rec&&r.rec.launches){r.prevCount=r.rec.launches.length}
+    });
+    return Promise.all(ops).then(function(){STATE.rows=rows;return rows});
+  });
+}
+
+function env(){
+  var e={};
+  e.origin=origin(); e.href=safe(function(){return location.href.split('#')[0]});
+  e.secure=safe(function(){return window.isSecureContext});
+  e.framed=safe(function(){return window.top!==window.self});
+  e.anc=safe(function(){return location.ancestorOrigins&&location.ancestorOrigins.length?Array.prototype.join.call(location.ancestorOrigins,' > '):'—'});
+  e.ref=safe(function(){return document.referrer||'—'});
+  e.ua=navigator.userAgent;
+  e.cookies=safe(function(){return navigator.cookieEnabled});
+  e.standalone=safe(function(){return window.navigator.standalone===true||matchMedia('(display-mode: standalone)').matches});
+  e.inst=LAUNCH.inst;
+  return Promise.all([
+    (navigator.storage&&navigator.storage.persisted?navigator.storage.persisted().catch(function(){return 'chyba'}):Promise.resolve('nedostupné')),
+    (navigator.storage&&navigator.storage.estimate?navigator.storage.estimate().then(function(x){return Math.round((x.usage||0)/1024)+' kB z '+Math.round((x.quota||0)/1048576)+' MB'}).catch(function(){return 'chyba'}):Promise.resolve('nedostupné'))
+  ]).then(function(v){e.persisted=String(v[0]);e.est=v[1];STATE.env=e;return e});
+}
+
+function cell(r){
+  if(r.err)return '<span class="na">CHYBA</span><br><span class="mut">'+esc(r.err)+'</span>';
+  if(!r.rec)return '<span class="bad">nenalezeno</span>';
+  if(r.rec._corrupt)return '<span class="bad">poškozeno</span>';
+  var sameO=r.rec.origin===STATE.env.origin;
+  return '<span class="ok">nalezeno</span><br><code>'+esc(r.rec.token)+'</code><br><span class="mut">spuštění: '+(r.prevCount||'?')+' (toto je č. '+(r.rec.launches?r.rec.launches.length:'?')+')<br>origin '+(sameO?'shodný':'<b class="bad">JINÝ</b>')+'</span>';
+}
+
+function render(msg){
+  var rows=STATE.rows,e=STATE.env;
+  var tokens={};rows.forEach(function(r){if(r.rec&&r.rec.token)tokens[r.rec.token]=1});
+  var tk=Object.keys(tokens);
+  var h='';
+  if(msg)h+='<p><b>'+esc(msg)+'</b></p>';
+  h+='<p><b>Tento běh stránky:</b> <code>'+esc(LAUNCH.inst)+'</code> · '+esc(LAUNCH.at.replace('T',' ').slice(0,19))+' UTC</p>';
+  if(tk.length){h+='<p>Nalezený token:</p>';tk.forEach(function(t){h+='<div class="tok">'+esc(t)+'</div>'});if(tk.length>1)h+='<p class="bad">Úložiště obsahují RŮZNÉ tokeny.</p>'}
+  else h+='<p class="bad">Nenalezen žádný token. Buď je to první spuštění, nebo byla data smazána. Rozliš to podle toho, zda jsi token už zapisoval.</p>';
+  h+='<table><tr><th>Úložiště</th><th>Stav</th></tr>';
+  rows.forEach(function(r){h+='<tr><td>'+esc(r.name)+'</td><td>'+cell(r)+'</td></tr>'});
+  h+='</table>';
+  h+='<h2>Identita a prostředí</h2><table>';
+  [['origin',e.origin],['adresa',e.href],['zabezpečený kontext',e.secure],['ve vnořeném rámu',e.framed],['původ rodiče',e.anc],['referrer',e.ref],['cookies povoleny',e.cookies],['režim aplikace (plocha)',e.standalone],['persisted() – jen info',e.persisted],['využití/kvóta – jen info',e.est]].forEach(function(p){h+='<tr><td>'+esc(p[0])+'</td><td><code>'+esc(String(p[1]))+'</code></td></tr>'});
+  h+='</table><p class="mut"><code>'+esc(e.ua)+'</code></p>';
+  document.getElementById('state').innerHTML=h;
+}
+
+function refresh(doLog,msg){return env().then(function(){return load(doLog)}).then(function(){render(msg)})}
+
+document.getElementById('bWrite').onclick=function(){
+  var tok=mkToken();
+  var rec={token:tok,at:new Date().toISOString(),origin:origin(),launches:[{n:1,at:LAUNCH.at,inst:LAUNCH.inst,origin:origin()}]};
+  Promise.all(AD.map(function(a){return run(a,'write',rec).then(function(){return null},function(e){return errTxt(e)})})).then(function(werr){
+    return env().then(function(){return load(false)}).then(function(rows){
+      var bad=[];rows.forEach(function(r,i){if(werr[i])bad.push(r.name+' (zápis: '+werr[i]+')');else if(!r.rec||r.rec.token!==tok)bad.push(r.name+' (čtení zpět selhalo)')});
+      render(bad.length?'Token '+tok+' zapsán, ale: '+bad.join('; '):'Token '+tok+' zapsán a ověřen čtením zpět.');
+    });
+  });
+};
+document.getElementById('bRe').onclick=function(){refresh(false,'Stav znovu načten (bez zápisu).')};
+document.getElementById('bClr').onclick=function(){
+  Promise.all(AD.map(function(a){return run(a,'clear').catch(function(){})})).then(function(){return refresh(false,'Testovací data smazána.')});
+};
+document.getElementById('bReport').onclick=function(){
+  var e=STATE.env,L=[];
+  L.push('ElektroLab diagnostika úložiště v1.0');
+  L.push('Poznámka: '+(document.getElementById('note').value||'—'));
+  L.push('Čas zprávy (UTC): '+new Date().toISOString().replace('T',' ').slice(0,19));
+  L.push('Běh stránky: '+LAUNCH.inst+' od '+LAUNCH.at);
+  L.push('origin: '+e.origin);
+  L.push('adresa: '+e.href);
+  L.push('secure='+e.secure+' framed='+e.framed+' ancestor='+e.anc+' standalone='+e.standalone+' cookies='+e.cookies);
+  L.push('persisted()='+e.persisted+' (jen info) odhad='+e.est);
+  STATE.rows.forEach(function(r){
+    var s=r.err?'CHYBA '+r.err:(!r.rec?'NENALEZENO':(r.rec._corrupt?'POŠKOZENO':'NALEZENO '+r.rec.token+' spuštění='+(r.rec.launches||[]).length+' origin '+(r.rec.origin===e.origin?'shodný':'JINÝ ('+r.rec.origin+')')));
+    L.push(r.name+': '+s);
+    if(r.rec&&r.rec.launches)L.push('   běhy: '+r.rec.launches.map(function(x){return x.inst}).join(', '));
+  });
+  L.push('UA: '+e.ua);
+  document.getElementById('rep').value=L.join('\n');
+};
+document.getElementById('bCopy').onclick=function(){
+  var t=document.getElementById('rep');if(!t.value)document.getElementById('bReport').click();
+  t.focus();t.select();
+  var ok=false;try{ok=document.execCommand('copy')}catch(e){}
+  if(!ok&&navigator.clipboard){navigator.clipboard.writeText(t.value).then(function(){alert('Zkopírováno')},function(){alert('Kopírování nevyšlo. Text je označený – podrž prst a zvol Kopírovat.')});return}
+  alert(ok?'Zkopírováno':'Kopírování nevyšlo. Text je označený – podrž prst a zvol Kopírovat.');
+};
+
+refresh(true);
+window.__eldiag={refresh:refresh,state:STATE,launch:LAUNCH};
+})();
+</script>
+</body>
+</html>
